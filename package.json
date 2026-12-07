@@ -1,0 +1,20 @@
+{
+  "name": "distributed-job-system",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @djs/api dev",
+    "dev:worker": "pnpm --filter @djs/worker dev",
+    "dev:web": "pnpm --filter @djs/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "infra:up": "docker compose -f infra/docker/compose.yml up -d --build",
+    "infra:down": "docker compose -f infra/docker/compose.yml down",
+    "infra:ps": "docker compose -f infra/docker/compose.yml ps",
+    "infra:logs": "docker compose -f infra/docker/compose.yml logs -f"
+  }
+}
