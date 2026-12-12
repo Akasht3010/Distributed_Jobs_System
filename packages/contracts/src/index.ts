@@ -10,6 +10,7 @@ export interface InvoiceGeneratePayload {
   period: string;
   amountCents: number;
   currency: string;
+  testFailureCount?: number;
 }
 
 export interface CreateJobRequest {
@@ -17,6 +18,7 @@ export interface CreateJobRequest {
   payload: InvoiceGeneratePayload;
   priority?: JobPriority;
   maxAttempts?: number;
+  testFailureCount?: number;
   idempotencyKey?: string;
 }
 
@@ -28,6 +30,7 @@ export interface JobRecord {
   priority: JobPriority;
   progress: number;
   attempts: number;
+  runNumber: number;
   maxAttempts: number;
   result: Record<string, unknown> | null;
   lastError: Record<string, unknown> | null;
@@ -41,6 +44,7 @@ export interface JobRecord {
 export interface JobAttemptRecord {
   id: number;
   jobId: string;
+  runNumber: number;
   attemptNumber: number;
   outcome: 'started' | 'succeeded' | 'failed' | 'retry_scheduled';
   workerId: string | null;

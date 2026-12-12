@@ -1,23 +1,27 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import './reliability.css';
 
 type JobStatus = 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled';
 type Priority = 'low' | 'normal' | 'high' | 'critical';
 type Job = {
   id: string;
   type: string;
-  payload: { customerId: string; period: string; amountCents: number; currency: string };
+  payload: { customerId: string; period: string; amountCents: number; currency: string; testFailureCount?: number };
   status: JobStatus;
   priority: Priority;
   progress: number;
   attempts: number;
+  runNumber: number;
   maxAttempts: number;
   result: Record<string, unknown> | null;
   lastError: Record<string, unknown> | null;
+  scheduledAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
 type Attempt = {
   id: number;
+  runNumber: number;
   attemptNumber: number;
   outcome: string;
   workerId: string | null;
@@ -32,9 +36,10 @@ type FormState = {
   currency: string;
   priority: Priority;
   maxAttempts: string;
+  testFailureCount: string;
 };
 
-const initialForm: FormState = { customerId: '', period: '', amount: '', currency: '', priority: 'normal', maxAttempts: '5' };
+const initialForm: FormState = { customerId: '', period: '', amount: '', currency: '', priority: 'normal', maxAttempts: '5', testFailureCount: '0' };
 
 async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
@@ -57,6 +62,7 @@ export function App() {
   const [form, setForm] = useState<FormState>(initialForm);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -120,6 +126,7 @@ export function App() {
           type: 'invoice.generate',
           priority: form.priority,
           maxAttempts: Number(form.maxAttempts),
+          testFailureCount: Number(form.testFailureCount),
           payload: {
             customerId: form.customerId.trim(),
             period: form.period,
@@ -138,6 +145,24 @@ export function App() {
       setError(submitError instanceof Error ? submitError.message : 'Could not create the job.');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function retryFailedJob() {
+    if (!selectedId) return;
+    setRetrying(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/jobs/' + selectedId + '/retry', { method: 'POST' });
+      const result = await response.json() as { job?: Job; error?: string };
+      if (!response.ok || !result.job) throw new Error(result.error ?? 'Could not retry this job.');
+      setNotice('Job queued for run ' + result.job.runNumber + '.');
+      await refreshJobs();
+    } catch (retryError) {
+      setError(retryError instanceof Error ? retryError.message : 'Could not retry this job.');
+    } finally {
+      setRetrying(false);
     }
   }
 
@@ -194,6 +219,7 @@ export function App() {
             </select></label>
             <label>Max attempts<input required type="number" min="1" max="10" value={form.maxAttempts} onChange={(event) => setForm({ ...form, maxAttempts: event.target.value })} /></label>
           </div>
+          <label>Simulate transient failures<input type="number" min="0" max="10" value={form.testFailureCount} onChange={(event) => setForm({ ...form, testFailureCount: event.target.value })} /><small className="field-hint">Local demo only. Set 1 to retry then succeed; set it to Max attempts to reach Failed.</small></label>
           <button className="primary-button" disabled={submitting}>{submitting ? 'Submitting…' : 'Queue invoice job'}<span>→</span></button>
         </form>
       </aside>
@@ -208,15 +234,17 @@ export function App() {
         <div><span className="detail-label">Customer</span><strong>{selectedJob.payload.customerId}</strong></div>
         <div><span className="detail-label">Period</span><strong>{selectedJob.payload.period}</strong></div>
         <div><span className="detail-label">Amount</span><strong>{formatMoney(selectedJob.payload.amountCents, selectedJob.payload.currency)}</strong></div>
-        <div><span className="detail-label">Attempts</span><strong>{selectedJob.attempts} / {selectedJob.maxAttempts}</strong></div>
+        <div><span className="detail-label">Run / attempts</span><strong>{selectedJob.runNumber} · {selectedJob.attempts} / {selectedJob.maxAttempts}</strong></div>
       </div>
+      {selectedJob.status === 'retrying' && selectedJob.scheduledAt && <p className="muted retry-note">Next attempt scheduled for {formatDate(selectedJob.scheduledAt)}.</p>}
+      {selectedJob.status === 'failed' && <button className="secondary-button" onClick={() => void retryFailedJob()} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry failed job'}</button>}
       {selectedJob.result && <pre className="result-box">{JSON.stringify(selectedJob.result, null, 2)}</pre>}
       {selectedJob.lastError && <pre className="result-box error-box">{JSON.stringify(selectedJob.lastError, null, 2)}</pre>}
       <div className="history-heading"><h4>Execution history</h4><span>{attempts.length} {attempts.length === 1 ? 'attempt' : 'attempts'}</span></div>
       {attempts.length === 0 ? <p className="muted">The worker has not started this job yet.</p> : <div className="attempt-list">
         {attempts.map((attempt) => <div className="attempt" key={attempt.id}>
           <span className={'attempt-dot ' + attempt.outcome} />
-          <div><strong>Attempt {attempt.attemptNumber} · {attempt.outcome.replace('_', ' ')}</strong><small>{formatDate(attempt.startedAt)}{attempt.workerId ? ' · ' + attempt.workerId : ''}</small></div>
+          <div><strong>Run {attempt.runNumber} · Attempt {attempt.attemptNumber} · {attempt.outcome.replace('_', ' ')}</strong><small>{formatDate(attempt.startedAt)}{attempt.workerId ? ' · ' + attempt.workerId : ''}</small></div>
           {attempt.error && <code>{String(attempt.error.message ?? 'Error')}</code>}
         </div>)}
       </div>}

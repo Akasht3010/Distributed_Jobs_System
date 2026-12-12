@@ -64,6 +64,7 @@ services:
       DATABASE_URL: postgres://jobs:jobs_dev_only@postgres:5432/jobs
       REDIS_URL: redis://redis:6379
       AMQP_URL: amqp://jobs:jobs_dev_only@rabbitmq:5672
+      ENABLE_JOB_FAILURE_SIMULATION: "true"
       LOG_LEVEL: info
     ports: ["3000:3000"]
     depends_on:
@@ -90,6 +91,7 @@ services:
       DATABASE_URL: postgres://jobs:jobs_dev_only@postgres:5432/jobs
       REDIS_URL: redis://redis:6379
       AMQP_URL: amqp://jobs:jobs_dev_only@rabbitmq:5672
+      ENABLE_JOB_FAILURE_SIMULATION: "true"
       LOG_LEVEL: info
     depends_on:
       migrate:

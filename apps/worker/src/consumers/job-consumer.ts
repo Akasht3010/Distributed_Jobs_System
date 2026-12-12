@@ -3,6 +3,7 @@ import { hostname } from 'node:os';
 import { closePool, getPool } from '@djs/database';
 import { env } from '@djs/config';
 import type { InvoiceGeneratePayload, JobStatus, QueueMessage } from '@djs/contracts';
+import { retryDelaySecondsForAttempt, shouldRetryAttempt, shouldSimulateFailure } from './retry-policy.js';
 
 const QUEUE = 'jobs.v1';
 const workerId = `${hostname()}:${process.pid}`;
@@ -14,10 +15,11 @@ type JobRow = {
   payload: InvoiceGeneratePayload;
   status: JobStatus;
   attempts: number;
+  run_number: number;
   max_attempts: number;
 };
 
-type ClaimedJob = { job: JobRow; attemptId: number; attemptNumber: number };
+type ClaimedJob = { job: JobRow; attemptId: number; attemptNumber: number; runNumber: number };
 
 function parseQueueMessage(content: Buffer): QueueMessage | null {
   try {
@@ -34,7 +36,7 @@ async function claimJob(jobId: string, redelivered: boolean): Promise<ClaimedJob
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
-    const selected = await client.query<JobRow>('SELECT id, type, payload, status, attempts, max_attempts FROM jobs WHERE id = $1 FOR UPDATE', [jobId]);
+    const selected = await client.query<JobRow>('SELECT id, type, payload, status, attempts, run_number, max_attempts FROM jobs WHERE id = $1 FOR UPDATE', [jobId]);
     const job = selected.rows[0];
     if (!job || terminalStatuses.includes(job.status) || (job.status === 'running' && !redelivered)) {
       await client.query('COMMIT');
@@ -48,12 +50,12 @@ async function claimJob(jobId: string, redelivered: boolean): Promise<ClaimedJob
       [job.id, attemptNumber]
     );
     const attempt = await client.query<{ id: number }>(
-      `INSERT INTO job_attempts (job_id, attempt_number, outcome, worker_id)
-       VALUES ($1, $2, 'started', $3) RETURNING id`,
-      [job.id, attemptNumber, workerId]
+      `INSERT INTO job_attempts (job_id, run_number, attempt_number, outcome, worker_id)
+       VALUES ($1, $2, $3, 'started', $4) RETURNING id`,
+      [job.id, job.run_number, attemptNumber, workerId]
     );
     await client.query('COMMIT');
-    return { job, attemptId: attempt.rows[0]!.id, attemptNumber };
+    return { job, attemptId: attempt.rows[0]!.id, attemptNumber, runNumber: job.run_number };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -100,8 +102,8 @@ async function completeJob(claim: ClaimedJob, result: Record<string, unknown>): 
 }
 
 async function failJob(claim: ClaimedJob, error: unknown): Promise<void> {
-  const retryable = !(error instanceof PermanentJobError) && claim.attemptNumber < claim.job.max_attempts;
-  const retryDelaySeconds = Math.min(5 * (2 ** (claim.attemptNumber - 1)), 900);
+  const retryable = shouldRetryAttempt(claim.attemptNumber, claim.job.max_attempts, error instanceof PermanentJobError);
+  const retryDelaySeconds = retryDelaySecondsForAttempt(claim.attemptNumber);
   const errorRecord = {
     message: error instanceof Error ? error.message : 'Job handler failed',
     retryable,
@@ -139,6 +141,14 @@ async function processMessage(message: QueueMessage, redelivered: boolean): Prom
   let result: Record<string, unknown>;
   try {
     if (claim.job.type !== 'invoice.generate') throw new PermanentJobError(`No handler registered for job type: ${claim.job.type}`);
+    if (shouldSimulateFailure(
+      env.ENABLE_JOB_FAILURE_SIMULATION,
+      claim.runNumber,
+      claim.attemptNumber,
+      claim.job.payload.testFailureCount ?? 0
+    )) {
+      throw new Error(`Development failure simulation on attempt ${claim.attemptNumber}`);
+    }
     result = await generateInvoice(claim.job.payload, claim.job.id);
   } catch (error) {
     await failJob(claim, error);

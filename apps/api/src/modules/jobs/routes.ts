@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { env } from '@djs/config';
 import { JOB_PRIORITIES, JOB_STATUSES, type JobPriority, type JobRecord, type JobStatus } from '@djs/contracts';
 
 type InvoicePayload = {
@@ -6,6 +7,7 @@ type InvoicePayload = {
   period: string;
   amountCents: number;
   currency: string;
+  testFailureCount?: number;
 };
 
 type CreateBody = {
@@ -13,6 +15,7 @@ type CreateBody = {
   payload: InvoicePayload;
   priority?: JobPriority;
   maxAttempts?: number;
+  testFailureCount?: number;
   idempotencyKey?: string;
 };
 
@@ -24,6 +27,7 @@ type JobRow = {
   priority: JobPriority;
   progress: number;
   attempts: number;
+  run_number: number;
   max_attempts: number;
   result: Record<string, unknown> | null;
   last_error: Record<string, unknown> | null;
@@ -37,6 +41,7 @@ type JobRow = {
 type AttemptRow = {
   id: number | string;
   job_id: string;
+  run_number: number;
   attempt_number: number;
   outcome: 'started' | 'succeeded' | 'failed' | 'retry_scheduled';
   worker_id: string | null;
@@ -54,6 +59,7 @@ function serializeJob(row: JobRow): JobRecord {
     priority: row.priority,
     progress: row.progress,
     attempts: row.attempts,
+    runNumber: row.run_number,
     maxAttempts: row.max_attempts,
     result: row.result,
     lastError: row.last_error,
@@ -91,6 +97,7 @@ export async function registerJobRoutes(app: FastifyInstance): Promise<void> {
           type: { type: 'string', enum: ['invoice.generate'] },
           priority: { type: 'string', enum: JOB_PRIORITIES },
           maxAttempts: { type: 'integer', minimum: 1, maximum: 10 },
+          testFailureCount: { type: 'integer', minimum: 0, maximum: 10 },
           idempotencyKey: { type: 'string', minLength: 1, maxLength: 255 },
           payload: {
             type: 'object',
@@ -114,6 +121,13 @@ export async function registerJobRoutes(app: FastifyInstance): Promise<void> {
     const idempotencyKey = request.headers['idempotency-key'] ?? request.body.idempotencyKey ?? null;
     const priority = request.body.priority ?? 'normal';
     const maxAttempts = request.body.maxAttempts ?? 5;
+    if ((request.body.testFailureCount ?? 0) > 0 && !env.ENABLE_JOB_FAILURE_SIMULATION) {
+      return reply.code(403).send({ error: 'Failure simulation is disabled on this environment' });
+    }
+    const payload = {
+      ...request.body.payload,
+      ...(request.body.testFailureCount ? { testFailureCount: request.body.testFailureCount } : {})
+    };
     const client = await app.pg.connect();
     try {
       await client.query('BEGIN');
@@ -122,7 +136,7 @@ export async function registerJobRoutes(app: FastifyInstance): Promise<void> {
          VALUES ($1, $2::jsonb, $3, $4, $5)
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING *`,
-        [request.body.type, JSON.stringify(request.body.payload), priority, maxAttempts, idempotencyKey]
+        [request.body.type, JSON.stringify(payload), priority, maxAttempts, idempotencyKey]
       );
       let row = inserted.rows[0];
       if (!row && idempotencyKey) {
@@ -140,6 +154,45 @@ export async function registerJobRoutes(app: FastifyInstance): Promise<void> {
       }
       await client.query('COMMIT');
       return reply.code(inserted.rowCount === 1 ? 202 : 200).send({ job: serializeJob(row) });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post<{ Params: { jobId: string } }>('/jobs/:jobId/retry', {
+    schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string', format: 'uuid' } } } }
+  }, async (request, reply) => {
+    const client = await app.pg.connect();
+    try {
+      await client.query('BEGIN');
+      const selected = await client.query<JobRow>('SELECT * FROM jobs WHERE id = $1 FOR UPDATE', [request.params.jobId]);
+      const job = selected.rows[0];
+      if (!job) {
+        await client.query('COMMIT');
+        return reply.code(404).send({ error: 'Job not found' });
+      }
+      if (job.status !== 'failed') {
+        await client.query('COMMIT');
+        return reply.code(409).send({ error: 'Only failed jobs can be retried' });
+      }
+      const updated = await client.query<JobRow>(
+        `UPDATE jobs SET status = 'queued', run_number = run_number + 1, attempts = 0,
+         progress = 0, scheduled_at = NULL, started_at = NULL, finished_at = NULL,
+         result = NULL, last_error = NULL, updated_at = now()
+         WHERE id = $1 RETURNING *`,
+        [job.id]
+      );
+      const retriedJob = updated.rows[0]!;
+      await client.query(
+        `INSERT INTO outbox_events (aggregate_id, event_type, payload)
+         VALUES ($1, 'job.enqueue', $2::jsonb)`,
+        [retriedJob.id, JSON.stringify({ jobId: retriedJob.id, type: retriedJob.type, schemaVersion: 1 })]
+      );
+      await client.query('COMMIT');
+      return reply.code(202).send({ job: serializeJob(retriedJob) });
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
@@ -201,13 +254,13 @@ export async function registerJobRoutes(app: FastifyInstance): Promise<void> {
     const exists = await app.pg.query('SELECT 1 FROM jobs WHERE id = $1', [request.params.jobId]);
     if (exists.rowCount === 0) return reply.code(404).send({ error: 'Job not found' });
     const attempts = await app.pg.query<AttemptRow>(
-      `SELECT id, job_id, attempt_number, outcome, worker_id, started_at, finished_at, error
-       FROM job_attempts WHERE job_id = $1 ORDER BY attempt_number ASC`,
+      `SELECT id, job_id, run_number, attempt_number, outcome, worker_id, started_at, finished_at, error
+       FROM job_attempts WHERE job_id = $1 ORDER BY run_number ASC, attempt_number ASC`,
       [request.params.jobId]
     );
     return {
       items: attempts.rows.map((attempt) => ({
-        id: Number(attempt.id), jobId: attempt.job_id, attemptNumber: attempt.attempt_number,
+        id: Number(attempt.id), jobId: attempt.job_id, runNumber: attempt.run_number, attemptNumber: attempt.attempt_number,
         outcome: attempt.outcome, workerId: attempt.worker_id,
         startedAt: new Date(attempt.started_at).toISOString(),
         finishedAt: attempt.finished_at ? new Date(attempt.finished_at).toISOString() : null,

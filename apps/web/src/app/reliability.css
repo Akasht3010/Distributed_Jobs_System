@@ -1,0 +1,5 @@
+.field-hint{color:#71859b;font-size:10px;line-height:1.5}
+.retry-note{margin:12px 0}
+.secondary-button{border:1px solid #7a3a43;background:#301b22;color:#ffc0c5;border-radius:7px;padding:9px 12px;font-size:11px;font-weight:700;cursor:pointer;margin:12px 0}
+.secondary-button:hover{background:#48232b}
+.secondary-button:disabled{opacity:.65;cursor:wait}
