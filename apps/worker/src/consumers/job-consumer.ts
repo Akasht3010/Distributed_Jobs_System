@@ -6,6 +6,7 @@ import type { InvoiceGeneratePayload, JobStatus, QueueMessage } from '@djs/contr
 import { retryDelaySecondsForAttempt, shouldRetryAttempt, shouldSimulateFailure } from './retry-policy.js';
 
 const QUEUE = 'jobs.v1';
+const DEAD_LETTER_QUEUE = 'jobs.dead-letter.v1';
 const workerId = `${hostname()}:${process.pid}`;
 const terminalStatuses: JobStatus[] = ['succeeded', 'failed', 'cancelled'];
 
@@ -161,15 +162,28 @@ async function processMessage(message: QueueMessage, redelivered: boolean): Prom
 
 export async function startJobConsumer(): Promise<() => Promise<void>> {
   const connection = await amqp.connect(env.AMQP_URL);
-  const channel = await connection.createChannel();
+  const channel = await connection.createConfirmChannel();
   await channel.assertQueue(QUEUE, { durable: true, arguments: { 'x-queue-type': 'quorum' } });
+  await channel.assertQueue(DEAD_LETTER_QUEUE, { durable: true, arguments: { 'x-queue-type': 'quorum' } });
   await channel.prefetch(8);
   const consumer = await channel.consume(QUEUE, (message) => {
     if (!message) return;
     const parsed = parseQueueMessage(message.content);
     if (!parsed) {
-      console.error(JSON.stringify({ level: 'error', message: 'Discarding invalid job message', messageId: message.properties.messageId }));
-      channel.ack(message);
+      void new Promise<void>((resolve, reject) => {
+        channel.sendToQueue(DEAD_LETTER_QUEUE, message.content, {
+          persistent: true,
+          contentType: message.properties.contentType ?? 'application/octet-stream',
+          messageId: message.properties.messageId,
+          headers: { ...message.properties.headers, 'x-dead-letter-reason': 'invalid_job_message' }
+        }, (error) => error ? reject(error) : resolve());
+      }).then(() => {
+        console.error(JSON.stringify({ level: 'error', message: 'Moved invalid job message to dead-letter queue', messageId: message.properties.messageId }));
+        channel.ack(message);
+      }).catch((error) => {
+        console.error(JSON.stringify({ level: 'error', message: 'Could not dead-letter invalid job message; requeueing', error: String(error) }));
+        channel.nack(message, false, true);
+      });
       return;
     }
     void processMessage(parsed, message.fields.redelivered)

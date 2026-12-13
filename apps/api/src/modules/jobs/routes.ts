@@ -201,6 +201,36 @@ export async function registerJobRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  app.post<{ Params: { jobId: string } }>('/jobs/:jobId/cancel', {
+    schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string', format: 'uuid' } } } }
+  }, async (request, reply) => {
+    const client = await app.pg.connect();
+    try {
+      await client.query('BEGIN');
+      const selected = await client.query<JobRow>('SELECT * FROM jobs WHERE id = $1 FOR UPDATE', [request.params.jobId]);
+      const job = selected.rows[0];
+      if (!job) {
+        await client.query('COMMIT');
+        return reply.code(404).send({ error: 'Job not found' });
+      }
+      if (job.status !== 'queued' && job.status !== 'retrying') {
+        await client.query('COMMIT');
+        return reply.code(409).send({ error: 'Only queued or retrying jobs can be cancelled' });
+      }
+      const cancelled = await client.query<JobRow>(
+        `UPDATE jobs SET status = 'cancelled', scheduled_at = NULL, finished_at = now(), updated_at = now()
+         WHERE id = $1 RETURNING *`, [job.id]
+      );
+      await client.query('COMMIT');
+      return reply.code(200).send({ job: serializeJob(cancelled.rows[0]!) });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
   app.get<{ Querystring: { status?: JobStatus; limit?: number; cursor?: string } }>('/jobs', {
     schema: {
       querystring: {

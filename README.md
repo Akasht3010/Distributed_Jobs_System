@@ -5,7 +5,7 @@ A TypeScript monorepo for submitting and processing background work. PostgreSQL 
 ## Current implementation
 
 - `apps/api`: Fastify API with validated job creation, idempotency keys, cursor-paginated listing, job details, attempt history, and manual retry for failed jobs.
-- `apps/worker`: RabbitMQ consumer with a registered `invoice.generate` handler, run-aware attempt history, retry scheduling with exponential backoff, and an opt-in failure simulator for local development.
+- `apps/worker`: RabbitMQ consumer with a registered `invoice.generate` handler, run-aware attempt history, retry scheduling with exponential backoff, an opt-in failure simulator for local development, and a durable broker dead-letter queue for malformed messages.
 - `apps/web`: React dashboard to create invoice jobs and monitor progress, retry schedules, results, and attempt history across runs.
 - `packages/database`: PostgreSQL pool and versioned SQL migrations. Compose runs the migration service before the API and worker.
 - `packages/contracts`: shared job, payload, and queue-message types.
@@ -47,6 +47,6 @@ The API also accepts `testFailureCount` on `POST /jobs`, but only when `ENABLE_J
 
 ## Reliability behavior in this milestone
 
-Job creation and manual retries store the job state change and outbox event in one PostgreSQL transaction. The API publishes outbox events to a durable RabbitMQ quorum queue with publisher confirms. Consumers acknowledge only after job state and attempt history are persisted. Worker handler failures retry up to `maxAttempts` with exponential delays capped at 15 minutes; exhausted jobs become `failed` and remain inspectable in PostgreSQL. A manual retry begins a new run with a fresh attempt budget while keeping previous runs in history.
+Job creation and manual retries store the job state change and outbox event in one PostgreSQL transaction. The API publishes outbox events to a durable RabbitMQ quorum queue with publisher confirms. Consumers acknowledge only after job state and attempt history are persisted. Worker handler failures retry up to `maxAttempts` with exponential delays capped at 15 minutes; exhausted jobs appear in the dashboard dead-letter view and remain inspectable in PostgreSQL. An operator can retry a failed job as a new run or cancel a queued/retrying job. Malformed broker messages are routed to the durable `jobs.dead-letter.v1` quorum queue before acknowledgement. A manual retry begins a new run with a fresh attempt budget while keeping previous runs in history.
 
-RabbitMQ dead-letter redrive, scheduled jobs, authentication, tenant isolation, rate limiting, notifications, and production AWS infrastructure are still future work. The local credentials are for development only.
+Scheduled jobs, authentication, tenant isolation, rate limiting, notifications, and production AWS infrastructure are still future work. The local credentials are for development only.

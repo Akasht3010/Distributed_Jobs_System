@@ -21,21 +21,21 @@ The outbox avoids losing a queued job when the database commit succeeds but brok
 - Transactional outbox publisher with persistent messages and confirms.
 - Worker consumer with durable job claiming, run-aware attempt records, progress/result updates, exponential retry scheduling, and terminal failure state.
 - Atomic manual retry for failed jobs, tracked as a new run without deleting earlier attempt history.
+- Dead-letter handling for malformed broker messages and a dashboard view for exhausted jobs; operators can redrive failed jobs or cancel queued/retrying jobs.
 - Opt-in local failure simulation and unit checks for retry timing, exhaustion, and run scoping.
 - Dashboard form and polling views for job status, retry schedule, results, run history, and manual retry.
 - Versioned database migrations run before API and worker startup in Compose.
 
 ## Remaining milestones
 
-1. Add a dead-letter queue and safe operator redrive/cancel actions.
-2. Add scheduled job creation, tenant authentication/authorization, and rate limits.
-3. Replace the example invoice result handler with real invoice generation and separate notification jobs.
-4. Add API and broker integration tests, metrics/tracing, retention policies, CI release images, AWS infrastructure, backups, and runbooks.
+1. Add scheduled job creation, tenant authentication/authorization, and rate limits.
+2. Replace the example invoice result handler with real invoice generation and separate notification jobs.
+3. Add API and broker integration tests, metrics/tracing, retention policies, CI release images, AWS infrastructure, backups, and runbooks.
 
 ## Important production decisions still open
 
 - Tenant model and authorization boundary.
 - Payload size limits and object-storage handling for large inputs.
 - Per-job timeout, retryable error taxonomy, and result retention policy.
-- Dead-letter redrive policy, queue sizing, and priority service guarantees.
+- Dead-letter retention and poison-message replay policy, queue sizing, and priority service guarantees.
 - Database migration ownership, backups, and restore procedure.

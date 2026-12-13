@@ -58,17 +58,20 @@ function formatMoney(amountCents: number, currency: string): string {
 export function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [view, setView] = useState<'all' | 'dead-letter'>('all');
   const [attempts, setAttempts] = useState<Attempt[]>([]);
   const [form, setForm] = useState<FormState>(initialForm);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const refreshJobs = useCallback(async () => {
     try {
-      const result = await getJson<{ items: Job[] }>('/api/jobs?limit=50');
+      const statusFilter = view === 'dead-letter' ? '&status=failed' : '';
+      const result = await getJson<{ items: Job[] }>('/api/jobs?limit=50' + statusFilter);
       setJobs(result.items);
       setError(null);
     } catch (loadError) {
@@ -76,7 +79,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [view]);
 
   useEffect(() => {
     void refreshJobs();
@@ -166,6 +169,24 @@ export function App() {
     }
   }
 
+  async function cancelJob() {
+    if (!selectedId) return;
+    setCancelling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/jobs/' + selectedId + '/cancel', { method: 'POST' });
+      const result = await response.json() as { job?: Job; error?: string };
+      if (!response.ok || !result.job) throw new Error(result.error ?? 'Could not cancel this job.');
+      setNotice('Job ' + result.job.id.slice(0, 8) + ' was cancelled.');
+      await refreshJobs();
+    } catch (cancelError) {
+      setError(cancelError instanceof Error ? cancelError.message : 'Could not cancel this job.');
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   return <main className="shell">
     <header className="topbar">
       <div><p className="eyebrow">OPERATIONS / JOBS</p><h1>Job Control</h1></div>
@@ -187,8 +208,12 @@ export function App() {
     <div className="workspace">
       <section className="panel jobs-panel">
         <div className="panel-heading">
-          <div><h3>Recent jobs</h3><p>Refreshes automatically every few seconds</p></div>
+          <div><h3>{view === 'dead-letter' ? 'Failed jobs' : 'Recent jobs'}</h3><p>{view === 'dead-letter' ? 'Jobs that exhausted their retries. Select one to start a new run.' : 'Refreshes automatically every few seconds'}</p></div>
           <button className="icon-button" onClick={() => void refreshJobs()} aria-label="Refresh jobs">↻</button>
+        </div>
+        <div className="view-switch" role="group" aria-label="Job view">
+          <button className={view === 'all' ? 'active' : ''} onClick={() => setView('all')}>All jobs</button>
+          <button className={view === 'dead-letter' ? 'active' : ''} onClick={() => setView('dead-letter')}>Failed jobs</button>
         </div>
         {loading ? <div className="empty-state compact">Loading jobs…</div> : jobs.length === 0
           ? <div className="empty-state compact"><div className="pulse">↗</div><h3>No jobs yet</h3><p>Submit an invoice job to see it move through the worker.</p></div>
@@ -238,6 +263,7 @@ export function App() {
       </div>
       {selectedJob.status === 'retrying' && selectedJob.scheduledAt && <p className="muted retry-note">Next attempt scheduled for {formatDate(selectedJob.scheduledAt)}.</p>}
       {selectedJob.status === 'failed' && <button className="secondary-button" onClick={() => void retryFailedJob()} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry failed job'}</button>}
+      {(selectedJob.status === 'queued' || selectedJob.status === 'retrying') && <button className="secondary-button danger-button" onClick={() => void cancelJob()} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel job'}</button>}
       {selectedJob.result && <pre className="result-box">{JSON.stringify(selectedJob.result, null, 2)}</pre>}
       {selectedJob.lastError && <pre className="result-box error-box">{JSON.stringify(selectedJob.lastError, null, 2)}</pre>}
       <div className="history-heading"><h4>Execution history</h4><span>{attempts.length} {attempts.length === 1 ? 'attempt' : 'attempts'}</span></div>
